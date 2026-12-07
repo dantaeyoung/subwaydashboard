@@ -16,7 +16,8 @@ Kindle fetches).
 | `data.py` | Collects G train, NYC Ferry and weather data (via `../mta-display`) into plain JSON for templates, incl. display strings, the sunrise/sunset gradient and which rain-chance values to label |
 | `render.py` | data → template → Chromium screenshot (2× supersampled) → e-ink processing (contrast curve, 16 gray levels, dithering on gradients only) → rotated PNG. Falls back to the old Pillow renderer if the template fails |
 | `editor.py` | Flask app: login, drafts, live preview (the real server render), test render, publish with version history |
-| `templates/default.html` | The built-in design |
+| `templates/default.html` | The built-in landscape design (800×600, rotated onto the panel) |
+| `templates/portrait.html` | The built-in portrait design (600×800, Kindle upright) |
 | `static/editor.html` | The editor page |
 | `deploy/` | systemd units and nginx site config as installed on the server |
 
@@ -25,6 +26,7 @@ Kindle fetches).
 - Variables: `rows[]`, `weather` (incl. `hours[]` with `temp`, `level`, `rain`, `rain_label`, `icon`), `now`, `date`, `assets`. The editor's **Data** tab shows live values.
 - `smooth_path([[x, y], ...])` returns SVG path data for a smooth curve (monotone spline: no overshoot).
 - `<meta name="kindle-contrast" content="1.4">` sets the e-ink contrast boost (1 = none).
+- `<meta name="kindle-orientation" content="portrait">` makes a 600×800 design shown upright; without it designs are 800×600 and rotated. `weather.sky` gives the night/day shading as color stops on the hour scale, for any layout.
 - Fonts: use the bundled `DashSans` files, not `Helvetica.ttf`. Chrome on macOS adds 15% to the ascent of fonts *named* Helvetica, Linux Chrome doesn't, so text would sit ~3px differently in the PNG than in a Mac preview.
 - Templates run in Jinja's sandbox. Avoid field names that clash with dict methods (`h.pop` is `dict.pop`), hence `rain` rather than `pop`.
 

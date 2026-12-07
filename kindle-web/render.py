@@ -107,6 +107,19 @@ DEFAULT_CONTRAST = 1.4
 _CONTRAST_META = re.compile(r'<meta\s+name=["\']kindle-contrast["\']\s+content=["\']([\d.]+)["\']', re.I)
 
 
+# Orientation: "landscape" designs are 800x600 and get rotated 90° to fill the
+# Kindle's 600x800 panel (Kindle on its side); "portrait" designs are 600x800 and
+# aren't rotated (Kindle upright). Set by <meta name="kindle-orientation" content="portrait">.
+_ORIENT_META = re.compile(r'<meta\s+name=["\']kindle-orientation["\']\s+content=["\'](\w+)["\']', re.I)
+SIZES = {"landscape": (800, 600), "portrait": (600, 800)}
+
+
+def orientation_from_html(html):
+    m = _ORIENT_META.search(html)
+    o = m.group(1).lower() if m else "landscape"
+    return o if o in SIZES else "landscape"
+
+
 def contrast_from_html(html):
     m = _CONTRAST_META.search(html)
     try:
@@ -147,10 +160,23 @@ def save_atomic(img, output):
 
 
 def render(template_src, data, output, landscape=False):
+    """Render to `output`. With landscape=True (previews), the image is left as
+    designed instead of rotated for the panel. Also writes `output`.json with the
+    design's orientation, so viewers know how to display the PNG."""
     html = render_html(template_src, data, "file://" + ASSETS_DIR)
-    img = screenshot(html, data.get("width", 800), data.get("height", 600))
+    orientation = orientation_from_html(html)
+    width, height = SIZES[orientation]
+    img = screenshot(html, width, height)
     contrast = contrast_from_html(html)
-    save_atomic(eink(img, contrast) if landscape else to_kindle(img, contrast), output)
+    if orientation == "portrait" or landscape:
+        out = eink(img, contrast)          # already panel-shaped, or a preview
+    else:
+        out = to_kindle(img, contrast)     # landscape design, rotated onto the panel
+    save_atomic(out, output)
+    tmp = output + ".json.tmp"
+    with open(tmp, "w") as f:
+        json.dump({"orientation": orientation, "width": width, "height": height}, f)
+    os.replace(tmp, output + ".json")
 
 
 def main():
@@ -189,6 +215,8 @@ def main():
         print("template render failed; falling back to the Pillow renderer", file=sys.stderr)
         import mta_display as md  # on sys.path via data.py's import, or add it now
         md.create_display_image(output_path=args.output, rotate=not args.landscape, grayscale=True)
+        with open(args.output + ".json", "w") as f:  # the Pillow design is landscape
+            json.dump({"orientation": "landscape", "width": 800, "height": 600}, f)
         sys.exit(2)
 
 

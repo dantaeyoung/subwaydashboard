@@ -1,0 +1,160 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Kindle upright: 600x800, shown on the panel as-is (no rotation). -->
+<meta name="kindle-orientation" content="portrait">
+<!-- Contrast boost for e-ink: 1 = none, higher = darker mid-grays (try 1.2-1.8). -->
+<meta name="kindle-contrast" content="1.4">
+<!--
+  Kindle dashboard template (Jinja2), portrait version. Rendered at 600x800 and
+  converted to grayscale for the Kindle's e-ink screen.
+
+  Available data (see the "Data" tab in the editor for live values):
+    rows[]      badge, color, destination, big, unit, subline, minutes[], is_ferry
+    weather     available, hours[] (label, temp, icon, level 0-1, rain 0-100, is_night),
+                max_rain, sky[] (h, color: night/day shading on the hour scale),
+                sun_icon, sun_time, summary
+    now, date   current time / date strings
+    assets      base URL for fonts/ and icons/
+    smooth_path([[x, y], ...])  SVG path "d" for a smooth curve through the points
+-->
+<style>
+  /* DashSans = Helvetica renamed, so Chrome on macOS and Linux lay text out the
+     same (macOS Chrome adds 15% ascent to fonts *named* Helvetica). */
+  @font-face { font-family: "Dash"; src: url("{{ assets }}/fonts/DashSans.ttf");
+               ascent-override: 92%; descent-override: 23%; line-gap-override: 0%; }
+  @font-face { font-family: "Dash"; font-weight: bold; src: url("{{ assets }}/fonts/DashSans-Bold.ttf");
+               ascent-override: 92%; descent-override: 23%; line-gap-override: 0%; }
+
+  :root {
+    --row-height: 112px;
+    --separator: #e6e6e6;
+    --subtle: #6e6e6e;
+    --footer: #282828;
+  }
+  html, body {
+    margin: 0; width: 600px; height: 800px; overflow: hidden;
+    background: #fff; color: #000;
+    font-family: "Dash", Helvetica, Arial, sans-serif;
+  }
+  .abs { position: absolute; line-height: 1; white-space: nowrap; }
+
+  /* ---- transit rows (4 x 112px = 448px) ---- */
+  .rows { position: absolute; top: 0; left: 0; width: 600px; }
+  .row { position: relative; height: var(--row-height); }
+  .row + .row::before {
+    content: ""; position: absolute; left: 0; right: 0; top: -4px; height: 8px;
+    background: var(--separator);
+  }
+  .badge {
+    position: absolute; left: 22px; top: 24px; width: 64px; height: 64px;
+    border-radius: 50%; color: #fff; font-weight: bold; font-size: 48px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .badge.small { font-size: 30px; }
+  .dest { left: 106px; top: 22px; font-size: 40px; font-weight: bold; }
+  .sub  { left: 108px; top: 70px; font-size: 21px; color: var(--subtle); }
+  .big  { left: 488px; width: 100px; top: 24px; text-align: center; font-size: 44px; font-weight: bold; }
+  .big.now { left: 478px; width: 110px; top: 36px; }
+  .unit { left: 488px; width: 100px; top: 70px; text-align: center; font-size: 22px; font-weight: bold; }
+
+  /* ---- hourly weather (y 450-750) ---- */
+  .footer { position: absolute; left: 0; top: 450px; width: 600px; height: 300px; background: var(--footer); }
+  .hours { position: absolute; left: 14px; top: 0; width: 572px; height: 300px; display: flex; }
+  .hour { position: relative; flex: 1; color: #fff; }
+  .hour .label { left: -4px; right: -4px; top: 258px; text-align: center; font-size: 15px; }
+  .hour .icon  { position: absolute; left: 50%; top: 222px; width: 26px; height: 26px; margin-left: -13px; }
+  .hour .temp  { left: -4px; right: -4px; text-align: center; font-size: 19px; font-weight: bold; }
+  .graph { position: absolute; left: 0; top: 0; width: 572px; height: 300px; overflow: visible; }
+  .graph .temp-line { fill: none; stroke: #f5f5f5; stroke-width: 2; stroke-linecap: round; }
+  .graph circle { fill: #f5f5f5; }
+  /* chance-of-rain layer: 0% at the bottom of the graph, 100% at the top */
+  .graph .rain { fill: rgba(255, 255, 255, 0.22); stroke: none; }
+  .graph .rain-line { fill: none; stroke: #f5f5f5; stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .graph .rain-pct { fill: #fff; font-size: 13px; font-weight: bold; text-anchor: middle; }
+
+  /* ---- bottom time bar (y 750-800) ---- */
+  .timebar { position: absolute; left: 0; top: 750px; width: 600px; height: 50px; background: #000; color: #fff; }
+  .clock { left: 18px; top: 14px; font-size: 24px; font-weight: bold; }
+  .date  { left: 142px; top: 17px; font-size: 19px; color: #bbb; }
+  .sun { position: absolute; right: 18px; top: 10px; display: flex; align-items: center; gap: 8px;
+         font-size: 24px; font-weight: bold; }
+  .sun img { width: 30px; height: 30px; }
+</style>
+</head>
+<body>
+
+<div class="rows">
+  {% for row in rows %}
+  <div class="row">
+    <div class="badge {{ 'small' if row.badge|length > 1 }}" style="background: {{ row.color }}">{{ row.badge }}</div>
+    <div class="abs dest">{{ row.destination }}</div>
+    {% if row.subline %}<div class="abs sub">{{ row.subline }}</div>{% endif %}
+    {% if row.big == 'Now' %}
+      <div class="abs big now">Now</div>
+    {% else %}
+      <div class="abs big" {% if not row.unit %}style="top: 36px"{% endif %}>{{ row.big }}</div>
+      {% if row.unit %}<div class="abs unit">{{ row.unit }}</div>{% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% set n = weather.hours|length %}
+{% set graph_left = 14 %}{% set graph_w = 572 %}
+{% set col_w = graph_w / (n if n else 1) %}
+{# Night/day shading: weather.sky gives colors on the hour scale (h = 0 is the first
+   column's center), mapped here to this layout's x positions. #}
+{% set sky = namespace(css="") %}
+{% for s in weather.sky %}{% set sky.css = sky.css ~ (", " if not loop.first else "") ~ s.color ~ " " ~ (graph_left + (s.h + 0.5) * col_w)|round(1) ~ "px" %}{% endfor %}
+<div class="footer" {% if sky.css %}style="background: linear-gradient(to right, {{ sky.css }})"{% endif %}>
+  <div class="hours">
+    {% if weather.hours %}
+    {% set rain_bottom = 205 %}{% set rain_height = 190 %}
+    {% set pts = namespace(temp=[], rain=[]) %}
+    {% for h in weather.hours %}
+      {% set x = (loop.index0 + 0.5) * col_w %}
+      {% set pts.temp = pts.temp + [[x, 120 - h.level * 95 + 26]] %}
+      {% set pts.rain = pts.rain + [[x, rain_bottom - h.rain / 100 * rain_height]] %}
+    {% endfor %}
+    <svg class="graph" viewBox="0 0 {{ graph_w }} 300">
+      {% if weather.max_rain > 0 %}
+      <path class="rain" d="{{ smooth_path(pts.rain) }} L{{ (n - 0.5) * col_w }},{{ rain_bottom }} L{{ 0.5 * col_w }},{{ rain_bottom }} Z"/>
+      <path class="rain-line" d="{{ smooth_path(pts.rain) }}"/>
+      {# Rain-chance labels at the rise, peak and fall (chosen in data.py), each in the
+         first spot clear of that hour's temperature label and dot. #}
+      {% for h in weather.hours %}{% if h.rain_label %}
+        {% set ry = rain_bottom - h.rain / 100 * rain_height %}
+        {% set temp_top = 120 - h.level * 95 %}
+        {% set spot = namespace(y=none) %}
+        {% for y in [ry - 6, ry + 17, temp_top - 3, temp_top + 45] %}
+          {% if spot.y is none and y >= 13 and y <= rain_bottom and (y < temp_top - 2 or y - 12 > temp_top + 32) %}{% set spot.y = y %}{% endif %}
+        {% endfor %}
+        <text class="rain-pct" x="{{ (loop.index0 + 0.5) * col_w }}" y="{{ spot.y if spot.y is not none else ry + 17 }}">{{ h.rain }}%</text>
+      {% endif %}{% endfor %}
+      {% endif %}
+      <path class="temp-line" d="{{ smooth_path(pts.temp) }}"/>
+      {% for x, y in pts.temp %}<circle cx="{{ x }}" cy="{{ y }}" r="4"/>{% endfor %}
+    </svg>
+    {% endif %}
+    {% for h in weather.hours %}
+    <div class="hour">
+      <div class="abs temp" style="top: {{ 120 - h.level * 95 }}px">{{ h.temp }}°</div>
+      <img class="icon" src="{{ assets }}/icons/{{ h.icon }}.png">
+      <div class="abs label">{{ h.label }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="timebar">
+  <div class="abs clock">{{ now }}</div>
+  <div class="abs date">{{ date }}</div>
+  {% if weather.sun_time %}
+  <div class="sun"><img src="{{ assets }}/icons/{{ weather.sun_icon }}.png">{{ weather.sun_time }}</div>
+  {% endif %}
+</div>
+
+</body>
+</html>

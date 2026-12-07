@@ -70,11 +70,30 @@ def _sky_gradient(hourly, sunrise, sunset, width=WIDTH, left_margin=20, right_ma
     return "linear-gradient(to right, " + ", ".join(stops) + ")"
 
 
+def _sky_stops(hourly, sunrise, sunset, step=0.1, pad=1.5):
+    """Night/day shading as layout-independent color stops: [{"h": hours, "color"}],
+    where h is the time in hours relative to the first hour column's center
+    (h=0 is the first column, h=1 the second, ...). Templates map h to x for
+    their own column widths, e.g. x = left + (h + 0.5) * column_width."""
+    if not hourly or not sunrise or not sunset:
+        return []
+    first_t = hourly[0]["hour_time"].timestamp()
+    day = timedelta(days=1)
+    sunrises = [(sunrise + k * day).timestamp() for k in (-1, 0, 1)]
+    sunsets = [(sunset + k * day).timestamp() for k in (-1, 0, 1)]
+    stops, h = [], -pad
+    while h <= len(hourly) - 1 + pad + 1e-9:
+        stops.append({"h": round(h, 2), "color": _hex(md.sky_color(first_t + h * 3600, sunrises, sunsets))})
+        h += step
+    return stops
+
+
 def _weather():
     text, main_icon, sun_icon, sun_time, hourly, sunrise, sunset = md.get_weather()
     if not hourly:
         return {"available": False, "hours": [], "sun_icon": sun_icon, "sun_time": sun_time,
-                "background": _hex(md.SUNRISE_GRADIENT_NIGHT_COLOR), "summary": text}
+                "background": _hex(md.SUNRISE_GRADIENT_NIGHT_COLOR), "sky": [], "max_rain": 0,
+                "summary": text}
 
     day = timedelta(days=1)
     sunrises = [(sunrise + k * day).timestamp() for k in (-1, 0, 1)] if sunrise else []
@@ -108,7 +127,8 @@ def _weather():
         "min_temp": lo,
         "max_temp": hi,
         "max_rain": max(h.get("pop", 0) for h in hourly),
-        "background": _sky_gradient(hourly, sunrise, sunset),
+        "background": _sky_gradient(hourly, sunrise, sunset),  # CSS, for the 800px landscape layout
+        "sky": _sky_stops(hourly, sunrise, sunset),             # any layout: see _sky_stops
     }
 
 

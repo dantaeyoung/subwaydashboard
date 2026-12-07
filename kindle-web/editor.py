@@ -154,6 +154,9 @@ def index():
   .frame { position:relative; width:min(100%, 800px); aspect-ratio:4/3; background:#fff; border-radius:8px;
            overflow:hidden; box-shadow:0 1px 3px #0002, 0 0 0 1px #0001; }
   .frame img { position:absolute; left:50%; top:50%; width:75%; transform:translate(-50%,-50%) rotate(90deg); }
+  /* Portrait designs are shown as-is. */
+  .frame.portrait { width:min(100%, 600px); aspect-ratio:3/4; }
+  .frame.portrait img { width:100%; transform:translate(-50%,-50%); }
   .bar { width:min(100%, 800px); display:flex; justify-content:space-between; align-items:center; color:#6b6b66; font-size:13px; }
   a.btn { background:#0b6e4f; color:#fff; text-decoration:none; padding:8px 14px; border-radius:8px; font-weight:500; }
   a { color:inherit; }
@@ -166,7 +169,14 @@ def index():
 </div>
 <script>
   const img = document.getElementById("img"), upd = document.getElementById("upd");
-  const refresh = () => { img.src = "dashboard.png?t=" + Date.now(); upd.textContent = "updated " + new Date().toLocaleTimeString(); };
+  const frame = document.querySelector(".frame");
+  const refresh = async () => {
+    try {
+      const info = await (await fetch("dashboard-info", { cache: "no-store" })).json();
+      frame.classList.toggle("portrait", info.orientation === "portrait");
+    } catch (e) {}
+    img.src = "dashboard.png?t=" + Date.now(); upd.textContent = "updated " + new Date().toLocaleTimeString();
+  };
   refresh(); setInterval(refresh, 30000);
 </script>
 </body></html>"""
@@ -241,7 +251,7 @@ def preview():
     src = request.get_json()["template"]
     try:
         html = renderer.render_html(src, _data(), PREFIX + "/assets")
-        return jsonify(html=html)
+        return jsonify(html=html, orientation=renderer.orientation_from_html(html))
     except TemplateSyntaxError as e:
         return jsonify(error=f"Line {e.lineno}: {e.message}", line=e.lineno)
     except TemplateError as e:
@@ -316,7 +326,17 @@ def get_version(vid):
 @bp.get("/api/default")
 @login_required
 def default_template():
-    return jsonify(template=_read(renderer.DEFAULT_TEMPLATE))
+    name = request.args.get("name", "default")
+    if name not in ("default", "portrait"):
+        abort(404)
+    return jsonify(template=_read(os.path.join(HERE, "templates", name + ".html")))
+
+
+@bp.get("/dashboard-info")
+def dashboard_info():
+    """Orientation of the PNG currently served to the Kindle (public, for the viewer)."""
+    info = _read(OUTPUT + ".json")
+    return jsonify(json.loads(info) if info else {"orientation": "landscape"})
 
 
 app.register_blueprint(bp, url_prefix=PREFIX)

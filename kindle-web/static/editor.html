@@ -39,6 +39,8 @@
   .tabs label { margin-left:auto; color:var(--muted); font-size:13px; display:flex; gap:6px; align-items:center; }
   .stage { position:relative; width:100%; aspect-ratio: 800 / 600; background:#ddd; border-radius:6px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }
   .stage iframe { position:absolute; left:0; top:0; width:800px; height:600px; border:0; transform-origin:0 0; background:#fff; }
+  .stage.portrait { aspect-ratio: 600 / 800; max-width: 480px; }
+  .stage.portrait iframe { width:600px; height:800px; }
   .stage.gray iframe { filter: grayscale(1); }
   .stage img.real { position:absolute; inset:0; width:100%; height:100%; image-rendering:auto; }
   .badge-busy { position:absolute; right:8px; top:8px; background:#000a; color:#fff; font-size:12px; padding:3px 8px; border-radius:6px; display:none; }
@@ -137,9 +139,16 @@ function showError(msg, line) {
   if (line) { errLine = line - 1; cm.addLineClass(errLine, "background", "cm-errline"); }
 }
 
+let designW = 800;
+function setOrientation(o) {
+  const portrait = o === "portrait";
+  designW = portrait ? 600 : 800;
+  document.querySelectorAll(".stage").forEach(st => st.classList.toggle("portrait", portrait));
+  fitStage();
+}
 function fitStage() {
   const w = $("stage").clientWidth;
-  $("frame").style.transform = `scale(${w / 800})`;
+  $("frame").style.transform = `scale(${w / designW})`;
 }
 new ResizeObserver(fitStage).observe($("stage"));
 
@@ -148,6 +157,7 @@ async function preview() {
   const r = await api("POST", "api/preview", { template: cm.getValue() });
   if (r.error) { showError(r.error, r.line); return; }
   showError("");
+  setOrientation(r.orientation);
   $("frame").srcdoc = r.html;
   realRender();
 }
@@ -184,7 +194,8 @@ function fillVersions(versions) {
   const sel = $("versions");
   sel.innerHTML = '<option value="">Versions…</option>' + versions.map(v =>
     `<option value="${v.id}">${v.published_at}${v.note ? " — " + v.note.replace(/</g, "&lt;") : ""}</option>`).join("") +
-    '<option value="__default">Original built-in design</option>';
+    '<option value="__default">Built-in design (landscape)</option>' +
+    '<option value="__portrait">Built-in design (portrait)</option>';
 }
 
 async function load() {
@@ -234,7 +245,7 @@ $("confirmPub").onclick = async () => {
 
 $("loadVersion").onclick = async () => {
   const id = $("versions").value; if (!id) return;
-  const r = await api("GET", id === "__default" ? "api/default" : "api/versions/" + id);
+  const r = await api("GET", id === "__default" ? "api/default" : id === "__portrait" ? "api/default?name=portrait" : "api/versions/" + id);
   cm.setValue(r.template);
   setStatus("Loaded into the editor as a draft. Publish to make it live.", true);
 };
