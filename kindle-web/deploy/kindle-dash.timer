@@ -1,0 +1,10 @@
+[Unit]
+Description=Render the Kindle dashboard every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:02
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

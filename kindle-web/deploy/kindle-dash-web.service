@@ -1,0 +1,16 @@
+[Unit]
+Description=Kindle dashboard web editor
+After=network-online.target
+
+[Service]
+User=exedev
+Environment=TZ=America/New_York
+Environment=KDASH_STATE=/home/exedev/kindle-dash/state
+Environment=KDASH_OUTPUT=/var/www/html/kindledashboard/dashboard.png
+EnvironmentFile=/home/exedev/kindle-dash/editor.env
+WorkingDirectory=/home/exedev/kindle-dash/app/kindle-web
+ExecStart=/home/exedev/kindle-dash/app/.venv/bin/python editor.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kindle dashboard editor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/jinja2/jinja2.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/mode/multiplex.min.js"></script>
+<style>
+  :root { --bg:#f4f4f2; --panel:#fff; --line:#e2e2de; --ink:#1b1b1b; --muted:#6b6b66; --accent:#0b6e4f; --warn:#a35a00; --err:#b3261e; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui, -apple-system, sans-serif; }
+  header { display:flex; align-items:center; gap:10px; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 8px 0 0; }
+  .status { color:var(--muted); font-size:13px; flex:1; min-width:180px; }
+  .status.dirty { color:var(--warn); }
+  #versions { max-width: 230px; }
+  button, select { font:inherit; padding:6px 11px; border-radius:7px; border:1px solid var(--line); background:#fff; cursor:pointer; color:var(--ink); }
+  button:hover { border-color:#bbb; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.55; cursor:default; }
+  main { display:grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.1fr); height:calc(100% - 53px); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height:auto; } .CodeMirror { height:60vh !important; } }
+  .left { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
+  .CodeMirror { flex:1; height:auto; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .error { display:none; background:#fdecea; color:var(--err); padding:8px 12px; font:12px/1.4 ui-monospace, Menlo, monospace; white-space:pre-wrap; max-height:30%; overflow:auto; border-top:1px solid #f3c7c2; }
+  .error.show { display:block; }
+  .cm-errline { background:#fdecea; }
+  .right { display:flex; flex-direction:column; min-height:0; padding:14px; gap:10px; overflow:auto; }
+  .tabs { display:flex; gap:4px; align-items:center; }
+  .tabs button { border-radius:7px; }
+  .tabs button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .tabs label { margin-left:auto; color:var(--muted); font-size:13px; display:flex; gap:6px; align-items:center; }
+  .stage { position:relative; width:100%; aspect-ratio: 800 / 600; background:#ddd; border-radius:6px; overflow:hidden; box-shadow:0 0 0 1px var(--line); }
+  .stage iframe { position:absolute; left:0; top:0; width:800px; height:600px; border:0; transform-origin:0 0; background:#fff; }
+  .stage.gray iframe { filter: grayscale(1); }
+  .stage img.real { position:absolute; inset:0; width:100%; height:100%; image-rendering:auto; }
+  .badge-busy { position:absolute; right:8px; top:8px; background:#000a; color:#fff; font-size:12px; padding:3px 8px; border-radius:6px; display:none; }
+  .badge-busy.show { display:block; }
+  .pane { display:none; } .pane.on { display:block; }
+  .pngwrap { display:flex; gap:16px; flex-wrap:wrap; align-items:flex-start; }
+  .pngwrap figure { margin:0; } .pngwrap img { width:240px; border:1px solid var(--line); border-radius:4px; background:#fff; }
+  .pngwrap figcaption { color:var(--muted); font-size:12px; margin-top:4px; }
+  pre.data { background:#fff; border:1px solid var(--line); border-radius:6px; padding:10px; font:12px/1.45 ui-monospace, Menlo, monospace; overflow:auto; max-height:70vh; margin:0; }
+  .hint { color:var(--muted); font-size:12.5px; }
+  dialog { border:1px solid var(--line); border-radius:10px; padding:18px; width:min(420px, 92vw); }
+  dialog input { width:100%; font:inherit; padding:8px; border-radius:7px; border:1px solid var(--line); margin:8px 0 14px; }
+  dialog .row { display:flex; gap:8px; justify-content:flex-end; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kindle dashboard</h1>
+  <span id="status" class="status">Loading…</span>
+  <select id="versions" title="Published versions"><option value="">Versions…</option></select>
+  <button id="loadVersion" title="Load the selected version into the editor (as a draft)">Load</button>
+  <button id="revert" title="Discard draft changes and go back to what's published">Revert to published</button>
+  <button id="renderBtn" title="Render the real Kindle PNG from this draft (doesn't publish)">Test render</button>
+  <button id="publishBtn" class="primary" title="Save as a new version and update the Kindle">Publish</button>
+  <button id="logout" title="Log out">Log out</button>
+</header>
+<main>
+  <section class="left">
+    <textarea id="code"></textarea>
+    <div id="error" class="error"></div>
+  </section>
+  <section class="right">
+    <div class="tabs">
+      <button data-tab="preview" class="on">Preview</button>
+      <button data-tab="html">Fast HTML</button>
+      <button data-tab="png">Kindle PNG</button>
+      <button data-tab="data">Data</button>
+      <label id="grayLabel" style="display:none"><input type="checkbox" id="gray" checked> Grayscale</label>
+    </div>
+    <div class="pane on" id="pane-preview">
+      <div class="stage"><img class="real" id="realImg" alt="Rendered preview"><span class="badge-busy" id="busy">rendering…</span></div>
+      <p class="hint">Your draft rendered by the server exactly the way the Kindle's image is made (same browser, fonts and grayscale), with the latest data. It re-renders a moment after you stop typing. <b>Publish</b> makes it live; the Kindle picks it up within about 30 seconds.</p>
+    </div>
+    <div class="pane" id="pane-html">
+      <div class="stage gray" id="stage"><iframe id="frame" sandbox="allow-same-origin" title="Dashboard HTML preview"></iframe></div>
+      <p class="hint">Instant preview in <i>your</i> browser. Good for quick layout changes, but text can sit a few pixels differently than in the real render (the <b>Preview</b> tab).</p>
+    </div>
+    <div class="pane" id="pane-png">
+      <div class="pngwrap">
+        <figure><img id="livePng" alt="Live Kindle image"><figcaption>Live: what the Kindle is showing (re-rendered every minute)</figcaption></figure>
+        <figure><img id="testPng" alt="Test render"><figcaption id="testCap">Test render of your draft: press "Test render"</figcaption></figure>
+      </div>
+    </div>
+    <div class="pane" id="pane-data">
+      <p class="hint">Variables available in the template (latest values, refreshed every minute). Use them like <code>{{ rows[0].destination }}</code> or <code>{% for h in weather.hours %}</code>.</p>
+      <pre class="data" id="data"></pre>
+    </div>
+  </section>
+</main>
+
+<dialog id="publishDlg">
+  <b>Publish to the Kindle</b>
+  <input id="note" placeholder="Note for this version (optional)">
+  <div class="row"><button id="cancelPub">Cancel</button><button id="confirmPub" class="primary">Publish</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const api = async (method, path, body) => {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json", "X-Requested-With": "kdash" },
+                                body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { location.href = "login"; throw new Error("logged out"); }
+  return r.json();
+};
+
+// HTML highlighting, with Jinja {{ }} / {% %} sections highlighted inside it
+CodeMirror.defineMode("jinja-html", config => CodeMirror.multiplexingMode(
+  CodeMirror.getMode(config, "htmlmixed"),
+  { open: "{{", close: "}}", mode: CodeMirror.getMode(config, "jinja2"), delimStyle: "keyword" },
+  { open: "{%", close: "%}", mode: CodeMirror.getMode(config, "jinja2"), delimStyle: "keyword" }));
+const cm = CodeMirror.fromTextArea($("code"), {
+  mode: "jinja-html", lineNumbers: true, lineWrapping: true, indentUnit: 2, tabSize: 2,
+});
+
+let kindlePng = "dashboard.png", published = "", saving = null, previewing = null, errLine = null, lastSaved = "";
+
+function setStatus(text, dirty) { const s = $("status"); s.textContent = text; s.classList.toggle("dirty", !!dirty); }
+function dirtyStatus() {
+  const dirty = cm.getValue() !== published;
+  setStatus(dirty ? "Draft has unpublished changes (saved)" : "Up to date with what's on the Kindle", dirty);
+}
+function showError(msg, line) {
+  $("error").textContent = msg || ""; $("error").classList.toggle("show", !!msg);
+  if (errLine !== null) cm.removeLineClass(errLine, "background", "cm-errline");
+  errLine = null;
+  if (line) { errLine = line - 1; cm.addLineClass(errLine, "background", "cm-errline"); }
+}
+
+function fitStage() {
+  const w = $("stage").clientWidth;
+  $("frame").style.transform = `scale(${w / 800})`;
+}
+new ResizeObserver(fitStage).observe($("stage"));
+
+let renderSeq = 0, rendering = false, renderAgain = false;
+async function preview() {
+  const r = await api("POST", "api/preview", { template: cm.getValue() });
+  if (r.error) { showError(r.error, r.line); return; }
+  showError("");
+  $("frame").srcdoc = r.html;
+  realRender();
+}
+// Real server render; at most one in flight, and only the latest edit's result is shown.
+async function realRender() {
+  if (rendering) { renderAgain = true; return; }
+  rendering = true; renderAgain = false; $("busy").classList.add("show");
+  const seq = ++renderSeq;
+  try {
+    const r = await api("POST", "api/render-preview", { template: cm.getValue() });
+    if (seq === renderSeq) {
+      if (r.ok) { $("realImg").src = r.png_url; } else { showError(r.error); }
+    }
+  } finally {
+    rendering = false;
+    if (renderAgain) realRender(); else $("busy").classList.remove("show");
+  }
+}
+
+async function saveDraft() {
+  const t = cm.getValue();
+  if (t === lastSaved) return;
+  await api("PUT", "api/draft", { template: t });
+  lastSaved = t; dirtyStatus();
+}
+
+cm.on("change", () => {
+  setStatus("Editing…", true);
+  clearTimeout(previewing); previewing = setTimeout(preview, 600);
+  clearTimeout(saving); saving = setTimeout(saveDraft, 1200);
+});
+
+function fillVersions(versions) {
+  const sel = $("versions");
+  sel.innerHTML = '<option value="">Versions…</option>' + versions.map(v =>
+    `<option value="${v.id}">${v.published_at}${v.note ? " — " + v.note.replace(/</g, "&lt;") : ""}</option>`).join("") +
+    '<option value="__default">Original built-in design</option>';
+}
+
+async function load() {
+  const s = await api("GET", "api/state");
+  published = s.published; lastSaved = s.draft;
+  cm.setValue(s.draft); cm.clearHistory();
+  fillVersions(s.versions);
+  $("data").textContent = JSON.stringify(s.data, null, 2);
+  kindlePng = s.kindle_png_url; $("livePng").src = kindlePng + "?t=" + Date.now();
+  dirtyStatus(); preview();
+}
+
+$("gray").onchange = e => $("stage").classList.toggle("gray", e.target.checked);
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === "pane-" + b.dataset.tab));
+  if (b.dataset.tab === "png") $("livePng").src = kindlePng + "?t=" + Date.now();
+  if (b.dataset.tab === "html") fitStage();
+  $("grayLabel").style.display = b.dataset.tab === "html" ? "" : "none";
+});
+
+$("renderBtn").onclick = async () => {
+  const b = $("renderBtn"); b.disabled = true; b.textContent = "Rendering…";
+  try {
+    const r = await api("POST", "api/render", { template: cm.getValue() });
+    if (!r.ok) { showError(r.error); return; }
+    showError(""); $("testPng").src = r.png_url; $("testCap").textContent = "Test render of your draft (" + new Date().toLocaleTimeString() + ")";
+    document.querySelector('.tabs button[data-tab="png"]').click();
+  } finally { b.disabled = false; b.textContent = "Test render"; }
+};
+
+$("publishBtn").onclick = () => { $("note").value = ""; $("publishDlg").showModal(); $("note").focus(); };
+$("cancelPub").onclick = () => $("publishDlg").close();
+$("note").onkeydown = e => { if (e.key === "Enter") $("confirmPub").click(); };
+$("confirmPub").onclick = async () => {
+  $("publishDlg").close();
+  const b = $("publishBtn"); b.disabled = true; b.textContent = "Publishing…";
+  try {
+    const t = cm.getValue();
+    const r = await api("POST", "api/publish", { template: t, note: $("note").value });
+    if (!r.ok) { showError(r.error); setStatus("Publish failed", true); return; }
+    published = t; lastSaved = t; showError(""); fillVersions(r.versions);
+    setStatus("Published. The Kindle will show it within about 30 seconds.", false);
+    $("livePng").src = kindlePng + "?t=" + Date.now();
+  } finally { b.disabled = false; b.textContent = "Publish"; }
+};
+
+$("loadVersion").onclick = async () => {
+  const id = $("versions").value; if (!id) return;
+  const r = await api("GET", id === "__default" ? "api/default" : "api/versions/" + id);
+  cm.setValue(r.template);
+  setStatus("Loaded into the editor as a draft. Publish to make it live.", true);
+};
+$("revert").onclick = () => { if (confirm("Discard your draft changes?")) { cm.setValue(published); } };
+$("logout").onclick = async () => { await api("POST", "logout"); location.href = "login"; };
+
+load();
+</script>
+</body>
+</html>

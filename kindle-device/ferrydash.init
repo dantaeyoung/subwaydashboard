@@ -1,0 +1,40 @@
+#!/bin/sh
+# /etc/init.d/ferrydash, linked from /etc/rc5.d/S99ferrydash.
+# Kill switch: create /mnt/us/ferrydash/DISABLE to skip starting at boot.
+
+DIR=/var/local/ferrydash
+PIDFILE=/var/run/ferrydash.pid
+
+running() { [ -f "$PIDFILE" ] && kill -0 "$(cat $PIDFILE)" 2>/dev/null; }
+
+start() {
+    if [ -f /mnt/us/ferrydash/DISABLE ]; then echo "ferrydash: disabled by /mnt/us/ferrydash/DISABLE"; return 0; fi
+    if running; then echo "ferrydash: already running"; return 0; fi
+    # At boot, give the Kindle UI (S95framework) time to finish starting, so
+    # stopping it doesn't race its startup.
+    delay=0
+    [ "$1" = boot ] && delay=45
+    ( sleep $delay; exec "$DIR/ferrydash.sh" ) >/dev/null 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "ferrydash: started"
+}
+
+stop() {
+    if running; then
+        pid=$(cat $PIDFILE)
+        # Kill the delayed launcher's child (the loop) as well as the launcher.
+        for c in $(ps -o pid,ppid 2>/dev/null | awk -v p="$pid" '$2==p{print $1}'); do kill "$c" 2>/dev/null; done
+        kill "$pid" 2>/dev/null
+    fi
+    for p in $(ps | grep '[f]errydash.sh' | awk '{print $1}'); do kill "$p" 2>/dev/null; done
+    rm -f "$PIDFILE"
+    echo "ferrydash: stopped"
+}
+
+case "$1" in
+    start) up=$(cut -d. -f1 /proc/uptime); if [ "$up" -lt 300 ]; then start boot; else start; fi ;;
+    stop) stop ;;
+    restart) stop; sleep 2; start ;;
+    status) if ps | grep -q '[f]errydash.sh'; then echo running; else echo stopped; fi ;;
+    *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

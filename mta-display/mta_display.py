@@ -4,9 +4,10 @@ MTA G Train Display Generator
 Creates an 800x600 PNG showing next trains at Greenpoint G station
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont
 from nyct_gtfs import NYCTFeed
+from ferry import get_ferry_departures
 import requests
 import sys
 import os
@@ -25,6 +26,8 @@ HEIGHT = 600
 BG_COLOR = (255, 255, 255)  #  background
 TEXT_COLOR = (0, 0, 0)  
 LINE_COLOR = (131, 190, 82)  # G train green color
+FERRY_COLOR = (0, 131, 156)  # NYC Ferry East River route color (#00839C)
+SUBTLE_TEXT = (110, 110, 110)  # "next: 12m, 25m" line
 SEPARATOR_COLOR = (230, 230, 230)  # Dark blue separator
 HEADER_BG = (40, 40, 40)  # Dark gray footer background
 HEADER_TEXT = (255, 255, 255)  # White header text
@@ -37,6 +40,31 @@ SUNRISE_GRADIENT_DAY_COLOR = (115, 115, 115)  # Light gray for day
 SUNRISE_GRADIENT_WIDTH_HOURS = 0.8  # Total width of gradient in hours (centered on sunrise/sunset)
 SUNSET_GRADIENT_ENABLED = True  # Enable sunset gradient (transitions from day to night)
 SHOW_DEBUG_LINES = False  # Show orange/blue lines at sunrise/sunset times
+
+def _blend(a, b, pos):
+    return tuple(int(a[i] + (b[i] - a[i]) * pos) for i in range(3))
+
+
+def sky_color(t, sunrises, sunsets):
+    """Footer background color at timestamp t: night/day, blended across a band
+    of SUNRISE_GRADIENT_WIDTH_HOURS centered on each sunrise and sunset."""
+    half = SUNRISE_GRADIENT_WIDTH_HOURS / 2 * 3600
+    for s in sunrises:
+        if abs(t - s) <= half:
+            return _blend(SUNRISE_GRADIENT_NIGHT_COLOR, SUNRISE_GRADIENT_DAY_COLOR, (t - s + half) / (2 * half))
+    if SUNSET_GRADIENT_ENABLED:
+        for s in sunsets:
+            if abs(t - s) <= half:
+                return _blend(SUNRISE_GRADIENT_DAY_COLOR, SUNRISE_GRADIENT_NIGHT_COLOR, (t - s + half) / (2 * half))
+    return SUNRISE_GRADIENT_DAY_COLOR if is_daytime(t, sunrises, sunsets) else SUNRISE_GRADIENT_NIGHT_COLOR
+
+
+def is_daytime(t, sunrises, sunsets):
+    """True if the most recent sun event before timestamp t was a sunrise."""
+    last_rise = max((s for s in sunrises if s <= t), default=None)
+    last_set = max((s for s in sunsets if s <= t), default=None)
+    return last_rise is not None and (last_set is None or last_rise > last_set)
+
 
 def get_weather_icon(condition_text, is_sunrise=False, is_sunset=False):
     """Map weather condition text to icon filename using fuzzy matching"""
@@ -92,50 +120,78 @@ def load_png_icon(png_path, size):
         return Image.new('RGBA', (size, size), (0, 0, 0, 0))
 
 
-def get_all_trains(limit=4):
-    """Get next arrivals for both directions - Queens-bound first, then Church Ave-bound"""
+def get_g_arrivals(per_direction=4):
+    """Next G train arrivals at Greenpoint Ave, by direction.
+
+    Returns {"Court Square": [(minutes, datetime), ...], "Church Ave": [...]}, soonest
+    first, where an empty list means no trains are coming, or None if the MTA feed
+    couldn't be read.
+    """
     try:
         feed = NYCTFeed("G")
-        trains_list = feed.trips
-
-        queens_arrivals = []
-        church_arrivals = []
         now = datetime.now()
+        arrivals = {G_TRAIN_GREENPOINT_NORTH: [], G_TRAIN_GREENPOINT_SOUTH: []}
 
-        # Get Queens-bound trains
-        for train in trains_list:
+        for train in feed.trips:
             for stop_update in train.stop_time_updates:
-                if stop_update.stop_id == G_TRAIN_GREENPOINT_NORTH and stop_update.arrival:
+                if stop_update.stop_id in arrivals and stop_update.arrival:
                     minutes_away = int((stop_update.arrival - now).total_seconds() / 60)
                     if minutes_away >= 0:
-                        queens_arrivals.append({
-                            'minutes': minutes_away,
-                            'destination': 'Court Square'
-                        })
+                        arrivals[stop_update.stop_id].append((minutes_away, stop_update.arrival))
                     break
 
-        # Get Church Ave-bound trains
-        for train in trains_list:
-            for stop_update in train.stop_time_updates:
-                if stop_update.stop_id == G_TRAIN_GREENPOINT_SOUTH and stop_update.arrival:
-                    minutes_away = int((stop_update.arrival - now).total_seconds() / 60)
-                    if minutes_away >= 0:
-                        church_arrivals.append({
-                            'minutes': minutes_away,
-                            'destination': 'Church Ave'
-                        })
-                    break
-
-        # Sort each direction by time, take 2 from each (total of 4)
-        trains_per_direction = limit // 2
-        queens_sorted = sorted(queens_arrivals, key=lambda x: x['minutes'])[:trains_per_direction]
-        church_sorted = sorted(church_arrivals, key=lambda x: x['minutes'])[:trains_per_direction]
-
-        # Return Queens first, then Church Ave
-        return queens_sorted + church_sorted
+        return {
+            'Court Square': sorted(arrivals[G_TRAIN_GREENPOINT_NORTH])[:per_direction],
+            'Church Ave': sorted(arrivals[G_TRAIN_GREENPOINT_SOUTH])[:per_direction],
+        }
     except Exception as e:
         print(f"Error fetching MTA data: {e}")
-        return []
+        return None
+
+
+def _split(departures):
+    if departures is None:
+        return {'minutes': None, 'times': None}
+    return {'minutes': [m for m, _ in departures], 'times': [t for _, t in departures]}
+
+
+# Departures further away than this show as a clock time ("11:38am") instead of "66m".
+CLOCK_AFTER_MINUTES = 60
+
+
+def format_departure(minutes, when):
+    """Short label for a departure: '12m' when soon, else its clock time like '11:38am'."""
+    if minutes > CLOCK_AFTER_MINUTES and when is not None:
+        return when.strftime("%-I:%M") + when.strftime("%p").lower()
+    return f"{minutes}m"
+
+
+def big_departure(minutes, when):
+    """(big text, unit) for the first departure: ('Now', ''), ('12', 'MIN') or ('10:55', 'AM')."""
+    if minutes == 0:
+        return "Now", ""
+    if minutes > CLOCK_AFTER_MINUTES and when is not None:
+        return when.strftime("%-I:%M"), when.strftime("%p")
+    return str(minutes), "MIN"
+
+
+def get_rows():
+    """One display row per direction: G both ways, then the ferry both ways.
+
+    Each row is {'badge', 'color', 'destination', 'minutes', 'times'}: parallel lists
+    (possibly empty) of minutes-away and departure datetimes, or None when that
+    service's data couldn't be fetched.
+    """
+    g = get_g_arrivals()
+    ferry = get_ferry_departures(limit=4)
+    rows = []
+    for destination in ('Court Square', 'Church Ave'):
+        rows.append({'badge': 'G', 'color': LINE_COLOR, 'destination': destination,
+                     **_split(None if g is None else g[destination])})
+    for destination in ('East 34th St', 'Wall St'):
+        rows.append({'badge': 'ER', 'color': FERRY_COLOR, 'destination': destination,
+                     **_split(None if ferry is None else ferry[destination])})
+    return rows
 
 
 def get_weather():
@@ -250,17 +306,15 @@ def get_weather():
             # Parse the time from the period
             start_time = parser.parse(period['startTime']).astimezone(eastern)
 
-            # Check if this is the current hour
-            if i == 0 and start_time.hour == now_local.hour:
-                time_label = "NOW"
-            else:
-                # Format as hour (e.g., "3 PM", "1 AM")
-                time_label = start_time.strftime('%I %p').lstrip('0')
+            # Hour label, e.g. "3 PM" (no special "NOW" label for the current hour)
+            time_label = start_time.strftime('%I %p').lstrip('0')
 
             hourly_forecast.append({
                 'time': time_label,
                 'temp': period['temperature'],
                 'condition': period['shortForecast'],
+                # chance of rain/snow this hour, 0-100 (NWS sends null for 0)
+                'pop': (period.get('probabilityOfPrecipitation') or {}).get('value') or 0,
                 'hour_time': start_time  # Store datetime for day/night checking
             })
 
@@ -322,8 +376,10 @@ def draw_antialiased_circle(img, center_x, center_y, radius, fill_color, text, t
         print(f"Warning: Could not scale font for circle ({e}), using original size")
         scaled_font = text_font
 
-    # Use anchor='mm' to center text at the middle
-    circle_draw.text((size // 2, size // 2 + 35), text, fill=(255, 255, 255),
+    # Use anchor='mm' to center text at the middle. The +35 nudge was tuned for
+    # the 48pt "G" (384px here); scale it for other font sizes.
+    y_nudge = round(35 * scaled_font.size / 384)
+    circle_draw.text((size // 2, size // 2 + y_nudge), text, fill=(255, 255, 255),
                     font=scaled_font, anchor='mm')
 
     # Resize down with high-quality antialiasing
@@ -362,9 +418,11 @@ def create_display_image(output_path="schedule.png", rotate=False, grayscale=Fal
         print(f"Loading TTF fonts from: {font_paths['bold']}")
         header_font = ImageFont.truetype(font_paths['bold'], 26 * SCALE)
         line_font = ImageFont.truetype(font_paths['bold'], 48 * SCALE)
-        dest_font = ImageFont.truetype(font_paths['bold'], 48 * SCALE)
+        dest_font = ImageFont.truetype(font_paths['bold'], 42 * SCALE)
         time_font = ImageFont.truetype(font_paths['bold'], 40 * SCALE)
         small_font = ImageFont.truetype(font_paths['bold'], 23 * SCALE)
+        badge_small_font = ImageFont.truetype(font_paths['bold'], 30 * SCALE)
+        next_font = ImageFont.truetype(font_paths['regular'], 22 * SCALE)
         print(f"Fonts loaded successfully!")
     except Exception as e:
         # Fallback to default font if fonts are not available
@@ -377,56 +435,63 @@ def create_display_image(output_path="schedule.png", rotate=False, grayscale=Fal
         dest_font = ImageFont.load_default()
         time_font = ImageFont.load_default()
         small_font = ImageFont.load_default()
+        badge_small_font = ImageFont.load_default()
+        next_font = ImageFont.load_default()
 
-    # Get all trains (2 per direction = 4 total)
-    all_trains = get_all_trains(limit=4)
+    # One row per direction: G both ways, ferry both ways. The row count is fixed,
+    # so a direction with no trains (or a failed feed) can't break the layout.
+    rows = get_rows()
 
-    # Calculate even spacing for trains
     footer_height = 250
     available_height = HEIGHT - footer_height
-    num_trains = len(all_trains)
-    line_height = (available_height // num_trains) * SCALE
+    line_height = (available_height // len(rows)) * SCALE
+    time_center_x = SCALED_WIDTH - 62 * SCALE  # center of the big minutes number
 
-    # Starting Y position for train listings
-    y_pos = (line_height // 2) - (30 * SCALE)  # Center vertically in each section
+    for idx, row in enumerate(rows):
+        row_top = idx * line_height
+        row_mid = row_top + line_height // 2
+        minutes = row['minutes']
 
-    # Draw all trains in sorted order
-    for idx, train in enumerate(all_trains):
-        minutes = train['minutes']
-        destination = train['destination']
+        # Route badge
+        badge_font = line_font if len(row['badge']) == 1 else badge_small_font
+        draw_antialiased_circle(img, 70 * SCALE, row_mid, 32 * SCALE,
+                                row['color'], row['badge'], badge_font)
 
-        # Draw G train circle with anti-aliasing and centered text
-        circle_x = 70 * SCALE
-        circle_y = y_pos + 30 * SCALE
-        circle_radius = 32 * SCALE
-        draw_antialiased_circle(img, circle_x, circle_y, circle_radius,
-                               LINE_COLOR, "G", line_font)
-
-        # Draw destination
-        draw.text((140 * SCALE, y_pos + 18), destination, fill=TEXT_COLOR, font=dest_font)
-
-        # Draw arrival time - center-aligned at a fixed x position
-        time_text = str(minutes) if minutes > 0 else "Now"
-        # Fixed x position for center of time numbers (about 100px from right edge)
-        time_center_x = SCALED_WIDTH - 62 * SCALE
-
-        if minutes > 0:
-            draw.text((time_center_x, y_pos + 22 * SCALE), time_text, fill=TEXT_COLOR, font=time_font, anchor='mm')
+        # Destination, with the following departures underneath
+        draw.text((140 * SCALE, row_mid + 2 * SCALE), row['destination'],
+                  fill=TEXT_COLOR, font=dest_font, anchor='ls')
+        if minutes is None:
+            subline = "no data"
+        elif not minutes:
+            subline = "none scheduled" if row['badge'] == 'ER' else "no trains"
+        elif len(minutes) > 1:
+            # The big number shows the first departure; list the rest here.
+            subline = "next: " + ", ".join(format_departure(m, t) for m, t in zip(minutes[1:], row['times'][1:]))
         else:
-            draw.text((SCALED_WIDTH - 85 * SCALE, y_pos + 32 * SCALE), time_text, fill=TEXT_COLOR, font=time_font, anchor='mm')
+            subline = ""
+        if subline:
+            draw.text((142 * SCALE, row_mid + 31 * SCALE), subline,
+                      fill=SUBTLE_TEXT, font=next_font, anchor='ls')
 
-        # Draw "min" label if not "Now" - center-aligned below the number
-        if minutes > 0:
-            draw.text((time_center_x, y_pos + 55 * SCALE), "MIN", fill=TEXT_COLOR, font=small_font, anchor='mm')
+        # Next departure, big, at the right
+        if not minutes:
+            draw.text((time_center_x, row_mid), "?" if minutes is None else "–",
+                      fill=TEXT_COLOR, font=time_font, anchor='mm')
+        elif minutes[0] == 0:
+            draw.text((SCALED_WIDTH - 85 * SCALE, row_mid), "Now",
+                      fill=TEXT_COLOR, font=time_font, anchor='mm')
+        else:
+            big, unit = big_departure(minutes[0], row['times'][0])
+            draw.text((time_center_x, row_mid - 10 * SCALE), big,
+                      fill=TEXT_COLOR, font=time_font, anchor='mm')
+            draw.text((time_center_x, row_mid + 23 * SCALE), unit,
+                      fill=TEXT_COLOR, font=small_font, anchor='mm')
 
-        y_pos += line_height
-
-        # Draw dark separator line between trains (not after the last one)
-        if idx < len(all_trains) - 1:
-            # Separator goes exactly at the row boundary
-            line_y = (idx + 1) * line_height
+        # Separator between rows (not after the last one)
+        if idx < len(rows) - 1:
+            line_y = row_top + line_height
             draw.line([(0, line_y), (SCALED_WIDTH, line_y)],
-                     fill=SEPARATOR_COLOR, width=8 * SCALE)
+                      fill=SEPARATOR_COLOR, width=8 * SCALE)
 
     # Draw thin footer at bottom with time in bottom left
     footer_height_scaled = footer_height * SCALE
@@ -532,158 +597,20 @@ def create_display_image(output_path="schedule.png", rotate=False, grayscale=Fal
             graph_area_top = SCALED_HEIGHT - footer_height_scaled
             graph_area_bottom = SCALED_HEIGHT - time_bar_height
 
-            for x in range(SCALED_WIDTH):
-                # Determine what time this x position represents
-
-                # If we're before left_margin, use the first hour's color
-                if x < left_margin:
-                    # Use the time of the first hour in the forecast
-                    if len(hourly_forecast) > 0:
-                        first_hour = hourly_forecast[0]
-                        first_hour_time = first_hour.get('hour_time')
-                        if first_hour_time and sunrise_local:
-                            current_time_estimate = first_hour_time.timestamp()
-
-                            sunrise_timestamp = sunrise_local.timestamp()
-                            sunset_timestamp = sunset_local.timestamp() if sunset_local else None
-
-                            # Determine color based on time of day
-                            if current_time_estimate < sunrise_timestamp:
-                                color = SUNRISE_GRADIENT_NIGHT_COLOR
-                            elif sunset_timestamp and current_time_estimate >= sunset_timestamp:
-                                color = SUNRISE_GRADIENT_NIGHT_COLOR
-                            else:
-                                color = SUNRISE_GRADIENT_DAY_COLOR
-
-                            draw.line([(x, graph_area_top), (x, graph_area_bottom)], fill=color, width=1)
-                    continue
-
-                # If we're beyond right_margin, use the last hour's color
-                if x > right_margin:
-                    # Use the time of the last hour in the forecast
-                    if len(hourly_forecast) > 0:
-                        last_hour = hourly_forecast[-1]
-                        last_hour_time = last_hour.get('hour_time')
-                        if last_hour_time and sunrise_local:
-                            current_time_estimate = last_hour_time.timestamp()
-
-                            sunrise_timestamp = sunrise_local.timestamp()
-                            sunset_timestamp = sunset_local.timestamp() if sunset_local else None
-
-                            # Determine color based on time of day
-                            if current_time_estimate < sunrise_timestamp:
-                                color = SUNRISE_GRADIENT_NIGHT_COLOR
-                            elif sunset_timestamp and current_time_estimate >= sunset_timestamp:
-                                color = SUNRISE_GRADIENT_NIGHT_COLOR
-                            else:
-                                color = SUNRISE_GRADIENT_DAY_COLOR
-
-                            draw.line([(x, graph_area_top), (x, graph_area_bottom)], fill=color, width=1)
-                    continue
-
-                # Find which two hour labels this x position is between
-                # Hour labels are at: left_margin + i * hour_spacing + hour_spacing // 2
-
-                # Find the closest hour labels on either side
-                closest_hour_before = -1
-                closest_hour_after = -1
-
-                for i in range(len(hourly_forecast)):
-                    label_x = left_margin + i * hour_spacing + hour_spacing // 2
-                    if label_x <= x:
-                        closest_hour_before = i
-                    if label_x > x and closest_hour_after == -1:
-                        closest_hour_after = i
-                        break
-
-                # If we're before the first label, skip
-                if closest_hour_before == -1:
-                    continue
-
-                hour_data = hourly_forecast[closest_hour_before]
-                hour_time = hour_data.get('hour_time')
-
-                if not hour_time or not sunrise_local:
-                    continue
-
-                # Handle position after the last label
-                if closest_hour_after == -1:
-                    # We're after the last label - use the last hour's time
-                    current_time_estimate = hour_time.timestamp()
-                elif closest_hour_after < len(hourly_forecast):
-                    next_hour_time = hourly_forecast[closest_hour_after].get('hour_time')
-
-                    if next_hour_time:
-                        # Calculate progress between the two label positions
-                        label_before_x = left_margin + closest_hour_before * hour_spacing + hour_spacing // 2
-                        label_after_x = left_margin + closest_hour_after * hour_spacing + hour_spacing // 2
-
-                        progress = (x - label_before_x) / (label_after_x - label_before_x)
-
-                        # Interpolate the time
-                        time_diff = (next_hour_time - hour_time).total_seconds()
-                        current_time_estimate = hour_time.timestamp() + (time_diff * progress)
-                    else:
-                        current_time_estimate = hour_time.timestamp()
-                else:
-                    continue
-
-                sunrise_timestamp = sunrise_local.timestamp()
-                sunset_timestamp = sunset_local.timestamp() if sunset_local else None
-
-                # Determine which gradient to apply based on proximity to sunrise/sunset
-                gradient_half_width = SUNRISE_GRADIENT_WIDTH_HOURS / 2
-
-                # Check distance from sunrise
-                time_diff_from_sunrise = (current_time_estimate - sunrise_timestamp) / 3600  # hours
-                in_sunrise_gradient = abs(time_diff_from_sunrise) <= gradient_half_width
-
-                # Check distance from sunset
-                in_sunset_gradient = False
-                if SUNSET_GRADIENT_ENABLED and sunset_timestamp:
-                    time_diff_from_sunset = (current_time_estimate - sunset_timestamp) / 3600  # hours
-                    in_sunset_gradient = abs(time_diff_from_sunset) <= gradient_half_width
-
-                # Apply gradients
-                if in_sunrise_gradient:
-                    # Sunrise gradient: dark to light
-                    if time_diff_from_sunrise < -gradient_half_width:
-                        color = SUNRISE_GRADIENT_NIGHT_COLOR
-                    elif time_diff_from_sunrise > gradient_half_width:
-                        color = SUNRISE_GRADIENT_DAY_COLOR
-                    else:
-                        gradient_pos = (time_diff_from_sunrise + gradient_half_width) / SUNRISE_GRADIENT_WIDTH_HOURS
-                        r = int(SUNRISE_GRADIENT_NIGHT_COLOR[0] + (SUNRISE_GRADIENT_DAY_COLOR[0] - SUNRISE_GRADIENT_NIGHT_COLOR[0]) * gradient_pos)
-                        g = int(SUNRISE_GRADIENT_NIGHT_COLOR[1] + (SUNRISE_GRADIENT_DAY_COLOR[1] - SUNRISE_GRADIENT_NIGHT_COLOR[1]) * gradient_pos)
-                        b = int(SUNRISE_GRADIENT_NIGHT_COLOR[2] + (SUNRISE_GRADIENT_DAY_COLOR[2] - SUNRISE_GRADIENT_NIGHT_COLOR[2]) * gradient_pos)
-                        color = (r, g, b)
-                elif in_sunset_gradient:
-                    # Sunset gradient: light to dark
-                    if time_diff_from_sunset < -gradient_half_width:
-                        color = SUNRISE_GRADIENT_DAY_COLOR
-                    elif time_diff_from_sunset > gradient_half_width:
-                        color = SUNRISE_GRADIENT_NIGHT_COLOR
-                    else:
-                        gradient_pos = (time_diff_from_sunset + gradient_half_width) / SUNRISE_GRADIENT_WIDTH_HOURS
-                        # Reverse the interpolation for sunset (light to dark)
-                        r = int(SUNRISE_GRADIENT_DAY_COLOR[0] + (SUNRISE_GRADIENT_NIGHT_COLOR[0] - SUNRISE_GRADIENT_DAY_COLOR[0]) * gradient_pos)
-                        g = int(SUNRISE_GRADIENT_DAY_COLOR[1] + (SUNRISE_GRADIENT_NIGHT_COLOR[1] - SUNRISE_GRADIENT_DAY_COLOR[1]) * gradient_pos)
-                        b = int(SUNRISE_GRADIENT_DAY_COLOR[2] + (SUNRISE_GRADIENT_NIGHT_COLOR[2] - SUNRISE_GRADIENT_DAY_COLOR[2]) * gradient_pos)
-                        color = (r, g, b)
-                else:
-                    # Outside gradient zones - use solid color based on time of day
-                    if current_time_estimate < sunrise_timestamp:
-                        # Before sunrise - night
-                        color = SUNRISE_GRADIENT_NIGHT_COLOR
-                    elif sunset_timestamp and current_time_estimate >= sunset_timestamp:
-                        # After sunset - night
-                        color = SUNRISE_GRADIENT_NIGHT_COLOR
-                    else:
-                        # Between sunrise and sunset (or no sunset data) - day
-                        color = SUNRISE_GRADIENT_DAY_COLOR
-
-                # Draw vertical line for this x position
-                draw.line([(x, graph_area_top), (x, graph_area_bottom)], fill=color, width=1)
+            # Map every pixel column to a time on the same scale as the hour labels
+            # (label i is centered in slot i, one hour apart), extrapolating before
+            # the first label and after the last, so the shading spans the footer.
+            first_label_x = left_margin + hour_spacing // 2
+            first_hour_time = hourly_forecast[0].get('hour_time')
+            # Yesterday's/tomorrow's sun times too, for timelines crossing midnight.
+            one_day = timedelta(days=1)
+            sunrises = [(sunrise_local + k * one_day).timestamp() for k in (-1, 0, 1)] if sunrise_local else []
+            sunsets = [(sunset_local + k * one_day).timestamp() for k in (-1, 0, 1)] if sunset_local else []
+            if first_hour_time and sunrise_local and sunset_local:
+                for x in range(SCALED_WIDTH):
+                    t = first_hour_time.timestamp() + (x - first_label_x) / hour_spacing * 3600
+                    draw.line([(x, graph_area_top), (x, graph_area_bottom)],
+                              fill=sky_color(t, sunrises, sunsets), width=1)
 
             # DEBUG: Draw a thin orange line at the exact sunrise time
             if SHOW_DEBUG_LINES and sunrise_local and len(hourly_forecast) > 0:
@@ -735,7 +662,8 @@ def create_display_image(output_path="schedule.png", rotate=False, grayscale=Fal
 
                 # Determine if this hour is during day or night
                 hour_time = hour_data.get('hour_time')  # This should be a datetime object
-                is_night = hour_time and (hour_time < sunrise_local or hour_time >= sunset_local)
+                is_night = bool(hour_time and sunrise_local and sunset_local
+                                and not is_daytime(hour_time.timestamp(), sunrises, sunsets))
 
                 # Get weather icon for this hour
                 condition_icon = get_weather_icon(hour_data['condition'])
@@ -799,8 +727,11 @@ def create_display_image(output_path="schedule.png", rotate=False, grayscale=Fal
     if grayscale:
         img = img.convert("L")  # 8-bit grayscale
 
-    # Save image
-    img.save(output_path)
+    # Save to a temp file and rename, so a client fetching the image while we
+    # render never gets a half-written PNG.
+    tmp_path = output_path + ".tmp"
+    img.save(tmp_path, format="PNG")
+    os.replace(tmp_path, output_path)
     print(f"Image saved to {output_path}" + (" (rotated 90° CCW)" if rotate else ""))
 
 
@@ -808,4 +739,7 @@ if __name__ == "__main__":
     # Check for --rotate flag
     rotate = "--rotate" in sys.argv or "-r" in sys.argv
     grayscale = "--grayscale" in sys.argv or "-g" in sys.argv
-    create_display_image(rotate=rotate, grayscale=grayscale)
+    output_path = "schedule.png"
+    if "--output" in sys.argv:
+        output_path = sys.argv[sys.argv.index("--output") + 1]
+    create_display_image(output_path=output_path, rotate=rotate, grayscale=grayscale)

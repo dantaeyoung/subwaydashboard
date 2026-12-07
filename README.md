@@ -38,6 +38,17 @@ Creates an 800x600 image showing G train arrivals and weather.
 
 [→ Setup instructions](mta-display/README.md)
 
+## 3. Kindle web dashboard (`kindle-web/`, `kindle-device/`)
+
+**The dashboard as an editable web page, rendered for a Kindle 4**
+
+G train both ways, NYC Ferry (East River route) both ways from live + scheduled data,
+and an hourly weather strip with temperature and chance-of-rain curves. The design is
+an HTML/CSS template you edit in a password-protected web editor with a live preview;
+the server renders it to the Kindle's grayscale PNG every minute.
+
+[→ Web dashboard & server](kindle-web/README.md) · [→ Kindle device scripts](kindle-device/README.md)
+
 ## Quick Start
 
 ### Install Dependencies

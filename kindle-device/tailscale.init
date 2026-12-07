@@ -1,0 +1,36 @@
+#!/bin/sh
+# Tailscale for Kindle 4 (kernel 2.6.31, no TUN -> userspace networking).
+# tailscaled is patched to use epoll_wait instead of epoll_pwait (tools/patch_epoll.py).
+# Installed as /etc/init.d/tailscale, linked from /etc/rc5.d/S83tailscale.
+
+DAEMON=/usr/local/bin/tailscaled
+STATEDIR=/var/local/tailscale
+SOCKET=/var/run/tailscaled.sock
+PIDFILE=/var/run/tailscaled.pid
+
+start() {
+    [ -x "$DAEMON" ] || { echo "tailscale: $DAEMON missing"; return 1; }
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat $PIDFILE)" 2>/dev/null; then
+        echo "tailscale: already running"; return 0
+    fi
+    mkdir -p "$STATEDIR"
+    # Logs go to /dev/null: /var is a tiny tmpfs and tailscaled is chatty.
+    ( "$DAEMON" --tun=userspace-networking --statedir="$STATEDIR" \
+        --socket="$SOCKET" --port=41641 >/dev/null 2>&1 & echo $! > "$PIDFILE" )
+    echo "tailscale: started"
+}
+
+stop() {
+    [ -f "$PIDFILE" ] && kill "$(cat $PIDFILE)" 2>/dev/null
+    killall tailscaled 2>/dev/null
+    rm -f "$PIDFILE"
+    echo "tailscale: stopped"
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; sleep 2; start ;;
+    status) [ -f "$PIDFILE" ] && kill -0 "$(cat $PIDFILE)" 2>/dev/null && echo running || echo stopped ;;
+    *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

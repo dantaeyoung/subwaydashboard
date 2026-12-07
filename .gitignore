@@ -20,3 +20,6 @@ build/
 # Development files
 dev/*.zip
 dev/*.gtfs
+
+# Ferry schedule cache (downloaded daily)
+mta-display/cache/

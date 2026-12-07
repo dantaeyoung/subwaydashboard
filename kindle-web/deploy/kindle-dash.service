@@ -1,0 +1,13 @@
+[Unit]
+Description=Render the Kindle dashboard PNG from the published template
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=exedev
+Environment=TZ=America/New_York
+Environment=KDASH_STATE=/home/exedev/kindle-dash/state
+WorkingDirectory=/home/exedev/kindle-dash/app/kindle-web
+ExecStart=/home/exedev/kindle-dash/app/.venv/bin/python render.py --save-data /home/exedev/kindle-dash/state/data.json --output /var/www/html/kindledashboard/dashboard.png
+TimeoutStartSec=55
