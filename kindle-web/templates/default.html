@@ -12,7 +12,7 @@
     rows[]      badge, color, destination, big, unit, subline, minutes[], is_ferry
     weather     available, hours[] (label, temp, icon, level 0-1, rain 0-100, is_night),
                 max_rain,
-                sun_icon, sun_time, background (CSS gradient), summary
+                sunrise_time, sunset_time, background (CSS gradient), summary
     now, date   current time / date strings
     assets      base URL for fonts/ and icons/
     smooth_path([[x, y], ...])  SVG path "d" for a smooth curve through the points
@@ -53,6 +53,7 @@
     display: flex; align-items: center; justify-content: center;
   }
   .badge.small { font-size: 30px; }
+  .badge-img { position: absolute; left: 38px; top: 11.5px; width: 64px; height: 64px; }  /* NYC Ferry logo */
   .dest { left: 140px; top: 10.5px; font-size: 42px; font-weight: bold; }
   .sub  { left: 142px; top: 57.5px; font-size: 22px; color: var(--subtle); }
   .big  { left: 688px; width: 100px; top: 13.5px; text-align: center; font-size: 40px; font-weight: bold; }
@@ -77,9 +78,11 @@
   /* ---- bottom time bar ---- */
   .timebar { position: absolute; left: 0; top: 550px; width: 800px; height: 50px; background: #000; color: #fff; }
   .clock { left: 20px; top: 15px; font-size: 23px; font-weight: bold; }
-  .sun { position: absolute; right: 20px; top: 12px; display: flex; align-items: center; gap: 8px;
-         font-size: 23px; font-weight: bold; }
-  .sun img { width: 30px; height: 30px; }
+  /* sunrise + sunset, bottom right; times in regular weight */
+  .sun { position: absolute; right: 20px; top: 0; height: 100%; display: flex; align-items: center; gap: 16px;
+         font-size: 21px; font-weight: normal; }
+  .sun span { display: flex; align-items: center; gap: 6px; }
+  .sun img { width: 28px; height: 28px; }
 </style>
 </head>
 <body>
@@ -87,7 +90,11 @@
 <div class="rows">
   {% for row in rows %}
   <div class="row">
-    <div class="badge {{ 'small' if row.badge|length > 1 }}" style="background: {{ row.color }}">{{ row.badge }}</div>
+    {% if row.is_ferry %}
+      <img class="badge-img" src="{{ assets }}/icons/nyc-ferry.png" alt="NYC Ferry">
+    {% else %}
+      <div class="badge {{ 'small' if row.badge|length > 1 }}" style="background: {{ row.color }}">{{ row.badge }}</div>
+    {% endif %}
     <div class="abs dest">{{ row.destination }}</div>
     {% if row.subline %}<div class="abs sub">{{ row.subline }}</div>{% endif %}
     {% if row.big == 'Now' %}
@@ -151,8 +158,11 @@
 
 <div class="timebar">
   <div class="abs clock">{{ now }}</div>
-  {% if weather.sun_time %}
-  <div class="sun"><img src="{{ assets }}/icons/{{ weather.sun_icon }}.png">{{ weather.sun_time }}</div>
+  {% if weather.sunrise_time or weather.sunset_time %}
+  <div class="sun">
+    {% if weather.sunrise_time %}<span><img src="{{ assets }}/icons/sunrise.png">{{ weather.sunrise_time }}</span>{% endif %}
+    {% if weather.sunset_time %}<span><img src="{{ assets }}/icons/sunset.png">{{ weather.sunset_time }}</span>{% endif %}
+  </div>
   {% endif %}
 </div>
 

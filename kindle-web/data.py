@@ -42,7 +42,8 @@ def _row(row):
         "minutes": minutes,
         # each departure: minutes away, clock time, and the short label used in "next:"
         "departures": [
-            {"minutes": m, "clock": t.strftime("%-I:%M%p").lower(), "label": md.format_departure(m, t)}
+            {"minutes": m, "clock": t.strftime("%-I:%M%p").lower(), "label": md.format_departure(m, t),
+             "big": md.big_departure(m, t)[0], "unit": md.big_departure(m, t)[1]}
             for m, t in zip(minutes or [], times or [])
         ],
         "big": big,
@@ -88,10 +89,20 @@ def _sky_stops(hourly, sunrise, sunset, step=0.1, pad=1.5):
     return stops
 
 
+def _clock(t):
+    return t.strftime("%I:%M %p").lstrip("0") if t else ""
+
+
+def _sun_times(sunrise, sunset):
+    """Today's sunrise and sunset as "7:05 AM" ("" if unknown)."""
+    return {"sunrise_time": _clock(sunrise), "sunset_time": _clock(sunset)}
+
+
 def _weather():
     text, main_icon, sun_icon, sun_time, hourly, sunrise, sunset = md.get_weather()
     if not hourly:
         return {"available": False, "hours": [], "sun_icon": sun_icon, "sun_time": sun_time,
+                **_sun_times(sunrise, sunset),
                 "background": _hex(md.SUNRISE_GRADIENT_NIGHT_COLOR), "sky": [], "max_rain": 0,
                 "summary": text}
 
@@ -123,6 +134,7 @@ def _weather():
         "main_icon": main_icon,
         "sun_icon": sun_icon,
         "sun_time": sun_time,
+        **_sun_times(sunrise, sunset),
         "hours": hours,
         "min_temp": lo,
         "max_temp": hi,
